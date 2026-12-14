@@ -41,6 +41,22 @@ export const ignoreConcurrentCreation = async <T>(create: () => Promise<T>, read
   }
 };
 
+/**
+ * Properties Cosmos DB adds to every stored document. They are not part of
+ * better-auth's models and must not reach it: better-auth's `consumeOne`
+ * fallback (used for every single-use read: password reset, e-mail
+ * verification, OTPs) deletes "the row exactly as it was read" with one WHERE
+ * condition per returned field, and Cosmos refuses `c["_rid"] = @p` with 400.
+ */
+const SYSTEM_PROPERTIES = new Set(['_rid', '_self', '_etag', '_attachments', '_ts', '_lsn']);
+
+export const withoutSystemProperties = <T>(document: T): T => {
+  if (!document || typeof document !== 'object' || Array.isArray(document)) {
+    return document;
+  }
+  return Object.fromEntries(Object.entries(document).filter(([key]) => !SYSTEM_PROPERTIES.has(key))) as T;
+};
+
 export class Cosmos {
   private client: CosmosClient;
   private database: Database;
@@ -130,7 +146,7 @@ export class Cosmos {
     if (!resource) {
       throw new Error(`Cosmos create returned no resource for container "${containerName}"`);
     }
-    return resource;
+    return withoutSystemProperties(resource);
   }
 
   public async update<T extends ItemDefinition>(containerName: string, item: T) {
@@ -138,19 +154,19 @@ export class Cosmos {
     if (!resource) {
       throw new Error(`Cosmos upsert returned no resource for container "${containerName}"`);
     }
-    return resource;
+    return withoutSystemProperties(resource);
   }
 
   public async findOne<T extends ItemDefinition>(containerName: string, query: string | SqlQuerySpec) {
     const container = this.getContainer(containerName);
     const { resources } = await container.items.query(query).fetchAll();
-    return resources[0] as T | undefined;
+    return withoutSystemProperties(resources[0]) as T | undefined;
   }
 
   public async findMany<T extends ItemDefinition>(containerName: string, query: string | SqlQuerySpec) {
     const container = this.getContainer(containerName);
     const { resources } = await container.items.query(query).fetchAll();
-    return resources as T[];
+    return resources.map(withoutSystemProperties) as T[];
   }
 
   public async count(containerName: string, query: string | SqlQuerySpec): Promise<number> {

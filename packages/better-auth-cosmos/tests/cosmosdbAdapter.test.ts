@@ -68,14 +68,15 @@ vi.mock('@azure/cosmos', () => {
                     const evalFragment = (fragment: string, item: Record<string, unknown>): boolean => {
                       const trimmed = fragment.trim();
 
-                      const isNullMatch = trimmed.match(/^(NOT\s+)?IS_NULL\(c\.(\w+)\)$/i);
-                      if (isNullMatch) {
-                        const [, not, field] = isNullMatch;
-                        const isNull = item[field] === null || item[field] === undefined;
-                        return not ? !isNull : isNull;
+                      const definedOrNullMatch = trimmed.match(/^(NOT\s+)?(IS_DEFINED|IS_NULL)\(c\["(\w+)"\]\)$/i);
+                      if (definedOrNullMatch) {
+                        const [, not, fn, field] = definedOrNullMatch;
+                        // Like Cosmos DB: IS_NULL is false for a missing property.
+                        const holds = fn.toUpperCase() === 'IS_DEFINED' ? field in item : item[field] === null;
+                        return not ? !holds : holds;
                       }
 
-                      const arrayContainsMatch = trimmed.match(/^(NOT\s+)?ARRAY_CONTAINS\((@\w+),\s*c\.(\w+)\)$/i);
+                      const arrayContainsMatch = trimmed.match(/^(NOT\s+)?ARRAY_CONTAINS\((@\w+),\s*c\["(\w+)"\]\)$/i);
                       if (arrayContainsMatch) {
                         const [, not, param, field] = arrayContainsMatch;
                         const values = (params[param] as unknown[]) ?? [];
@@ -83,7 +84,7 @@ vi.mock('@azure/cosmos', () => {
                         return not ? !contained : contained;
                       }
 
-                      const stringFnMatch = trimmed.match(/^(CONTAINS|STARTSWITH|ENDSWITH)\(c\.(\w+),\s*(@\w+)(?:,\s*true)?\)$/i);
+                      const stringFnMatch = trimmed.match(/^(CONTAINS|STARTSWITH|ENDSWITH)\(c\["(\w+)"\],\s*(@\w+)(?:,\s*true)?\)$/i);
                       if (stringFnMatch) {
                         const [, fn, field, param] = stringFnMatch;
                         if (item[field] === null || item[field] === undefined) {
@@ -96,7 +97,7 @@ vi.mock('@azure/cosmos', () => {
                         return haystack.endsWith(needle);
                       }
 
-                      const comparisonMatch = trimmed.match(/^c\.(\w+)\s*(>=|<=|!=|=|>|<)\s*(@\w+)$/);
+                      const comparisonMatch = trimmed.match(/^c\["(\w+)"\]\s*(>=|<=|!=|=|>|<)\s*(@\w+)$/);
                       if (comparisonMatch) {
                         const [, field, operator, param] = comparisonMatch;
                         const itemValue = item[field];
@@ -133,21 +134,55 @@ vi.mock('@azure/cosmos', () => {
                       if (selectMatch) {
                         const selectStr = selectMatch[1].trim();
                         if (selectStr !== '*') {
-                          selectFields = selectStr.split(',').map(f => f.trim().replace(/^c\./, ''));
+                          selectFields = selectStr.split(',').map(f => f.trim().replace(/^c\["(\w+)"\]$/, '$1'));
                         }
                       }
 
                       // Parse WHERE clause: OR splits branches, AND combines fragments within a branch
                       const whereMatch = sql.match(/WHERE\s+(.+?)(?:\s+ORDER BY|\s+OFFSET|\s+LIMIT|$)/i);
                       if (whereMatch) {
-                        const orParts = whereMatch[1].split(/\s+OR\s+/i).map(part => part.split(/\s+AND\s+/i));
-                        filtered = filtered.filter(item =>
-                          orParts.some(fragments => fragments.every(fragment => evalFragment(fragment, item as Record<string, unknown>))),
-                        );
+                        // Split at a top-level connector only, so parenthesized groups such as
+                        // `(NOT IS_DEFINED(c["x"]) OR IS_NULL(c["x"]))` stay whole.
+                        const splitTopLevel = (expr: string, connector: 'AND' | 'OR'): string[] => {
+                          const parts: string[] = [];
+                          let depth = 0;
+                          let start = 0;
+                          const separator = ` ${connector} `;
+                          for (let i = 0; i < expr.length; i++) {
+                            if (expr[i] === '(') depth++;
+                            else if (expr[i] === ')') depth--;
+                            else if (depth === 0 && expr.startsWith(separator, i)) {
+                              parts.push(expr.slice(start, i));
+                              start = i + separator.length;
+                            }
+                          }
+                          parts.push(expr.slice(start));
+                          return parts;
+                        };
+                        const wrapped = (expr: string): boolean => {
+                          if (!expr.startsWith('(') || !expr.endsWith(')')) return false;
+                          let depth = 0;
+                          for (let i = 0; i < expr.length - 1; i++) {
+                            if (expr[i] === '(') depth++;
+                            else if (expr[i] === ')') depth--;
+                            if (depth === 0) return false;
+                          }
+                          return true;
+                        };
+                        const evalExpr = (expr: string, item: Record<string, unknown>): boolean => {
+                          const trimmed = expr.trim();
+                          if (wrapped(trimmed)) return evalExpr(trimmed.slice(1, -1), item);
+                          const ors = splitTopLevel(trimmed, 'OR');
+                          if (ors.length > 1) return ors.some(part => evalExpr(part, item));
+                          const ands = splitTopLevel(trimmed, 'AND');
+                          if (ands.length > 1) return ands.every(part => evalExpr(part, item));
+                          return evalFragment(trimmed, item);
+                        };
+                        filtered = filtered.filter(item => evalExpr(whereMatch[1], item as Record<string, unknown>));
                       }
 
                       // Parse ORDER BY
-                      const orderByMatch = sql.match(/ORDER BY\s+c\.(\w+)\s+(ASC|DESC)/i);
+                      const orderByMatch = sql.match(/ORDER BY\s+c\["(\w+)"\]\s+(ASC|DESC)/i);
                       if (orderByMatch) {
                         const [, field, direction] = orderByMatch;
                         filtered.sort((a: unknown, b: unknown) => {
