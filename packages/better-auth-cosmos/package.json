@@ -26,6 +26,8 @@
     "test": "vitest run",
     "dev": "tsc --w",
     "lint": "eslint src/**/*.ts",
+    "lint:check": "eslint src tests",
+    "typecheck": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.ts\"",
     "check": "prettier --check \"src/**/*.ts\" && eslint src/**/*.ts"
   },
