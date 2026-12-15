@@ -253,6 +253,15 @@ describe('Cosmos Class', () => {
       expect(await cosmos.findOne('verifications', 'SELECT * FROM c')).toEqual(stored);
     });
 
+    // better-auth's models have no field starting with `_`, so any such key is Cosmos's own,
+    // including ones Cosmos adds later that the adapter does not know by name.
+    it('should strip every top-level property starting with an underscore', async () => {
+      const stored = { id: '123', value: 'user-1', nested: { _keep: true } };
+      mockItems.query.mockReturnValue({ fetchAll: vi.fn().mockResolvedValue({ resources: [{ ...stored, _lsn: 7, _newSystemField: 'x', _: 1 }] }) });
+
+      expect(await cosmos.findOne('verifications', 'SELECT * FROM c')).toEqual(stored);
+    });
+
     it('should find one item with query', async () => {
       const containerName = 'users';
       const query = "SELECT * FROM c WHERE c.id = '123'";

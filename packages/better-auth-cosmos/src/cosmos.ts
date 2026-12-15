@@ -42,19 +42,19 @@ export const ignoreConcurrentCreation = async <T>(create: () => Promise<T>, read
 };
 
 /**
- * Properties Cosmos DB adds to every stored document. They are not part of
- * better-auth's models and must not reach it: better-auth's `consumeOne`
- * fallback (used for every single-use read: password reset, e-mail
- * verification, OTPs) deletes "the row exactly as it was read" with one WHERE
- * condition per returned field, and Cosmos refuses `c["_rid"] = @p` with 400.
+ * Removes the properties Cosmos DB adds to stored documents (`_rid`, `_self`,
+ * `_etag`, `_attachments`, `_ts`, `_lsn`, and any it may add later). They are
+ * not part of better-auth's models, none of which has a field starting with
+ * `_`, and must not reach it: better-auth's `consumeOne` fallback (used for
+ * every single-use read: password reset, e-mail verification, OTPs) deletes
+ * "the row exactly as it was read" with one WHERE condition per returned field,
+ * and Cosmos refuses `c["_rid"] = @p` with 400. Only top-level keys are removed.
  */
-const SYSTEM_PROPERTIES = new Set(['_rid', '_self', '_etag', '_attachments', '_ts', '_lsn']);
-
 export const withoutSystemProperties = <T>(document: T): T => {
   if (!document || typeof document !== 'object' || Array.isArray(document)) {
     return document;
   }
-  return Object.fromEntries(Object.entries(document).filter(([key]) => !SYSTEM_PROPERTIES.has(key))) as T;
+  return Object.fromEntries(Object.entries(document).filter(([key]) => !key.startsWith('_'))) as T;
 };
 
 export class Cosmos {
