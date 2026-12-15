@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { CosmosAdapter } from '../src/cosmosAdapter';
 import type { Cosmos } from '../src/cosmos';
+import { CosmosAdapter } from '../src/cosmosAdapter';
 
 // Unit tests for the identifier whitelist as a standalone safety net.
 //
