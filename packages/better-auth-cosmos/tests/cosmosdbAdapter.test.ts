@@ -1,6 +1,7 @@
 import { normalTestSuite, testAdapter } from '@better-auth/test-utils/adapter';
-import { vi } from 'vitest';
-import { buildCosmosAdapter } from '../src';
+import type { BetterAuthOptions } from 'better-auth';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildCosmosAdapter, CosmosAdapter } from '../src';
 
 // Mock the @azure/cosmos module
 const mockDataStore: Record<string, unknown[]> = {};
@@ -309,3 +310,48 @@ const { execute } = await testAdapter({
 });
 
 execute();
+
+/**
+ * better-auth's atomic fallbacks (`consumeOne`, `incrementOne`) call the adapter instance itself,
+ * with the model name the factory resolved (`verifications` here, as `usePlural` is on) and with the
+ * keys of the row the adapter returned. This captures that instance so a test drives the same path.
+ */
+const rawAdapter = async (options: BetterAuthOptions = {}): Promise<{ adapter: CosmosAdapter; model: string }> => {
+  const count = vi.spyOn(CosmosAdapter.prototype, 'count');
+  try {
+    await cosmosAdapterFactory(options).count({ model: 'verification' });
+    return { adapter: count.mock.contexts[0] as CosmosAdapter, model: count.mock.calls[0][0].model };
+  } finally {
+    count.mockRestore();
+  }
+};
+
+describe('field whitelist under the model names the factory passes', () => {
+  beforeEach(() => {
+    Object.keys(mockDataStore).forEach(key => {
+      delete mockDataStore[key];
+    });
+  });
+
+  it('rejects a field outside the schema when model names are plural', async () => {
+    const { adapter, model } = await rawAdapter();
+    expect(model).toBe('verifications');
+    await expect(adapter.deleteMany({ model, where: [{ field: 'unknown', value: 'x', operator: 'eq', connector: 'AND' }] })).rejects.toThrow(
+      /Unknown field "unknown"/,
+    );
+  });
+
+  it('rejects a field outside the schema under a custom model name', async () => {
+    const { adapter, model } = await rawAdapter({ verification: { modelName: 'oneTimeCode' } });
+    expect(model).not.toBe('verification');
+    await expect(adapter.findMany({ model, where: [{ field: 'unknown', value: 'x', operator: 'eq', connector: 'AND' }] })).rejects.toThrow(
+      /Unknown field "unknown"/,
+    );
+  });
+
+  it('rejects a field name that would break out of the quoted property', async () => {
+    const { adapter, model } = await rawAdapter();
+    const field = 'value"] = "x" OR true OR c["value';
+    await expect(adapter.deleteMany({ model, where: [{ field, value: 'x', operator: 'eq', connector: 'AND' }] })).rejects.toThrow(/Unknown field/);
+  });
+});

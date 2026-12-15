@@ -64,11 +64,23 @@ export const queryBuilder = ({ select = ['*'], where, sortBy, offset, limit, cou
 };
 
 /**
+ * Names that may go into the query text. Cosmos DB cannot bind identifiers as parameters, and a `"`
+ * or `\` in a name would end the quoted property early, so anything else is refused.
+ */
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
  * A document property in Cosmos DB SQL. Always bracket-quoted: Cosmos DB reserves words such as
  * `value` (a field of better-auth's `verification` model), `order` or `select`, and `c.value` is a
- * syntax error. Field names are whitelisted by the adapter before they get here.
+ * syntax error. The adapter checks names against the model's schema fields before they get here
+ * (models outside the schema are not checked there); this check holds for every name regardless.
  */
-const property = (field: string): string => `c["${field}"]`;
+const property = (field: string): string => {
+  if (!IDENTIFIER.test(field)) {
+    throw new Error(`Invalid field name ${JSON.stringify(field)}: expected letters, digits, "_" or "$", not starting with a digit`);
+  }
+  return `c["${field}"]`;
+};
 
 const assertNonNegativeInteger = (value: number, name: string): number => {
   if (!Number.isInteger(value) || value < 0) {

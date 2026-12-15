@@ -400,5 +400,19 @@ describe('QueryBuilder', () => {
       expect(query).toBe('SELECT * FROM c WHERE c["email"] = @p0');
       expect(parameters).toEqual([{ name: '@p0', value: "x' OR c.id != '" }]);
     });
+
+    // A field name goes into the query text as `c["<name>"]`. A `"` or `\` in it would end the
+    // quoted name early, so anything but a plain identifier is refused.
+    it.each(['value"] OR true OR c["value', 'value\\', 'a b', '1abc', ''])('should refuse the field name %j', field => {
+      const injected: CleanedWhere[] = [{ field, value: 'x', operator: 'eq', connector: 'AND' }];
+      expect(() => queryBuilder({ where: injected })).toThrow(/Invalid field name/);
+      expect(() => queryBuilder({ select: ['id', field] })).toThrow(/Invalid field name/);
+      expect(() => queryBuilder({ sortBy: { field, direction: 'asc' } })).toThrow(/Invalid field name/);
+    });
+
+    it('should accept plain identifiers, including a leading underscore or dollar sign', () => {
+      const { query } = queryBuilder({ select: ['_id', '$x', 'createdAt2'] });
+      expect(query).toBe('SELECT c["_id"], c["$x"], c["createdAt2"] FROM c');
+    });
   });
 });
