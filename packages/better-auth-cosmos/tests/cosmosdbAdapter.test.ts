@@ -111,6 +111,8 @@ vi.mock('@azure/cosmos', () => {
                           case '=':
                             return itemValue === paramValue || String(itemValue) === String(paramValue);
                           case '!=':
+                            // Like Cosmos DB: a comparison with a missing or null property is undefined, so the row does not match.
+                            if (itemValue === undefined || itemValue === null) return false;
                             return !(itemValue === paramValue || String(itemValue) === String(paramValue));
                           case '>':
                             return itemValue !== undefined && itemValue !== null && (itemValue as never) > (paramValue as never);
@@ -410,5 +412,28 @@ describe('consuming a one-time row', () => {
     }));
     expect(await adapter.deleteMany({ model, where })).toBe(1);
     expect((mockDataStore[model] as { id: string }[]).map(({ id }) => id)).toEqual(['v2']);
+  });
+});
+
+describe('ne against a value', () => {
+  beforeEach(() => {
+    Object.keys(mockDataStore).forEach(key => {
+      delete mockDataStore[key];
+    });
+  });
+
+  // A missing optional field counts as null, as for `eq null`, and null is not equal to a value.
+  it('matches rows where the field is null or missing', async () => {
+    const { adapter, model } = await rawAdapter({ verification: { additionalFields: { note: { type: 'string', required: false } } } });
+    mockDataStore[model] = [
+      { id: 'other', identifier: 'i', value: 'v', note: 'other' },
+      { id: 'same', identifier: 'i', value: 'v', note: 'x' },
+      { id: 'null', identifier: 'i', value: 'v', note: null },
+      { id: 'missing', identifier: 'i', value: 'v' },
+    ];
+
+    const found = await adapter.findMany<{ id: string }>({ model, where: [{ field: 'note', value: 'x', operator: 'ne', connector: 'AND' }] });
+
+    expect(found.map(({ id }) => id)).toEqual(['other', 'null', 'missing']);
   });
 });

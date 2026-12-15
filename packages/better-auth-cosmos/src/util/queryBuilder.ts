@@ -144,5 +144,11 @@ const mapCondition = (where: CleanedWhere, addParameter: (value: unknown) => str
       break;
   }
 
+  // Cosmos SQL yields undefined for `!=` against a missing or null property (different types),
+  // which would leave those rows out. Missing counts as null, and null is not equal to a value.
+  if (mappedOperator === '!=') {
+    return `(NOT IS_DEFINED(${field}) OR IS_NULL(${field}) OR ${field} != ${addParameter(where.value)})`;
+  }
+
   return `${field} ${mappedOperator} ${addParameter(where.value)}`;
 };

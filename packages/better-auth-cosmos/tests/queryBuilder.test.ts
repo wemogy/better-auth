@@ -93,7 +93,9 @@ describe('QueryBuilder', () => {
     it('should handle not equal operator', () => {
       const where: CleanedWhere[] = [{ field: 'status', value: 'deleted', operator: 'ne', connector: 'AND' }];
       const { query, parameters } = queryBuilder({ where });
-      expect(query).toBe('SELECT * FROM c WHERE c["status"] != @p0');
+      // A missing property counts as null, and null is not equal to 'deleted'. Cosmos DB yields
+      // undefined for `null != 'deleted'` (different types), so null needs its own test too.
+      expect(query).toBe('SELECT * FROM c WHERE (NOT IS_DEFINED(c["status"]) OR IS_NULL(c["status"]) OR c["status"] != @p0)');
       expect(parameters).toEqual([{ name: '@p0', value: 'deleted' }]);
     });
 
