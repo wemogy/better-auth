@@ -45,20 +45,22 @@ Deletes resolve the partition key value from the document itself, so partition k
 
 ## Query Behavior
 
-The adapter builds parameterized Cosmos SQL queries. Examples:
+The adapter builds parameterized Cosmos SQL queries. Every property is bracket-quoted (`c["field"]`), because Cosmos SQL reserves words such as `value`. A field name must be a known field of the model and a plain identifier (letters, digits, `_`, `$`); anything else is refused before a query is built. A missing property counts as `null`. Examples:
 
-| Better Auth where operator | Cosmos SQL shape                   |
-| -------------------------- | ---------------------------------- |
-| `eq`                       | `c.field = @p0`                    |
-| `ne`                       | `c.field != @p0`                   |
-| `lt`, `lte`, `gt`, `gte`   | Range comparison against `@p0`.    |
-| `contains`                 | `CONTAINS(c.field, @p0, true)`     |
-| `starts_with`              | `STARTSWITH(c.field, @p0, true)`   |
-| `ends_with`                | `ENDSWITH(c.field, @p0, true)`     |
-| `in`                       | `ARRAY_CONTAINS(@p0, c.field)`     |
-| `not_in`                   | `NOT ARRAY_CONTAINS(@p0, c.field)` |
-| `eq` with `null`           | `IS_NULL(c.field)`                 |
-| `ne` with `null`           | `NOT IS_NULL(c.field)`             |
+| Better Auth where operator | Cosmos SQL shape                                                           |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `eq`                       | `c["field"] = @p0`                                                         |
+| `ne`                       | `(NOT IS_DEFINED(c["field"]) OR IS_NULL(c["field"]) OR c["field"] != @p0)` |
+| `lt`, `lte`, `gt`, `gte`   | Range comparison against `@p0`.                                            |
+| `contains`                 | `CONTAINS(c["field"], @p0, true)`                                          |
+| `starts_with`              | `STARTSWITH(c["field"], @p0, true)`                                        |
+| `ends_with`                | `ENDSWITH(c["field"], @p0, true)`                                          |
+| `in`                       | `ARRAY_CONTAINS(@p0, c["field"])`                                          |
+| `not_in`                   | `NOT ARRAY_CONTAINS(@p0, c["field"])`                                      |
+| `eq` with `null`           | `(NOT IS_DEFINED(c["field"]) OR IS_NULL(c["field"]))`                      |
+| `ne` with `null`           | `(IS_DEFINED(c["field"]) AND NOT IS_NULL(c["field"]))`                     |
+
+Returned documents never carry Cosmos's own properties: every top-level key starting with `_` (`_rid`, `_etag`, `_ts`, ...) is removed.
 
 `findMany` also supports selected fields, `ORDER BY`, `OFFSET`, and `LIMIT`.
 

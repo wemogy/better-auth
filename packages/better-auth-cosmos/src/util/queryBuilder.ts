@@ -42,9 +42,9 @@ export const queryBuilder = ({ select = ['*'], where, sortBy, offset, limit, cou
     whereClause = andClause || orClause;
   }
 
-  const columns = select.length === 1 && select.at(0) === '*' ? '*' : select.map(column => `c.${column}`).join(', ');
+  const columns = select.length === 1 && select.at(0) === '*' ? '*' : select.map(property).join(', ');
 
-  let query = `SELECT ${countOnly ? 'VALUE COUNT(1)' : columns} FROM c${whereClause ? ` WHERE ${whereClause}` : ''}${sortBy ? ` ORDER BY c.${sortBy.field} ${sortBy.direction}` : ''}`;
+  let query = `SELECT ${countOnly ? 'VALUE COUNT(1)' : columns} FROM c${whereClause ? ` WHERE ${whereClause}` : ''}${sortBy ? ` ORDER BY ${property(sortBy.field)} ${sortBy.direction}` : ''}`;
 
   // Handle pagination
   // offset/limit are interpolated into the query text (Cosmos has no parameter
@@ -63,6 +63,25 @@ export const queryBuilder = ({ select = ['*'], where, sortBy, offset, limit, cou
   return { query: query.trim(), parameters };
 };
 
+/**
+ * Names that may go into the query text. Cosmos DB cannot bind identifiers as parameters, and a `"`
+ * or `\` in a name would end the quoted property early, so anything else is refused.
+ */
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * A document property in Cosmos DB SQL. Always bracket-quoted: Cosmos DB reserves words such as
+ * `value` (a field of better-auth's `verification` model), `order` or `select`, and `c.value` is a
+ * syntax error. The adapter checks names against the model's schema fields before they get here
+ * (models outside the schema are not checked there); this check holds for every name regardless.
+ */
+const property = (field: string): string => {
+  if (!IDENTIFIER.test(field)) {
+    throw new Error(`Invalid field name ${JSON.stringify(field)}: expected letters, digits, "_" or "$", not starting with a digit`);
+  }
+  return `c["${field}"]`;
+};
+
 const assertNonNegativeInteger = (value: number, name: string): number => {
   if (!Number.isInteger(value) || value < 0) {
     throw new Error(`Invalid ${name}: expected a non-negative integer, received ${value}`);
@@ -71,29 +90,33 @@ const assertNonNegativeInteger = (value: number, name: string): number => {
 };
 
 const mapCondition = (where: CleanedWhere, addParameter: (value: unknown) => string): string => {
+  const field = property(where.field);
   if (where.operator === 'contains') {
-    return `CONTAINS(c.${where.field}, ${addParameter(where.value)}, true)`;
+    return `CONTAINS(${field}, ${addParameter(where.value)}, true)`;
   }
   if (where.operator === 'starts_with') {
-    return `STARTSWITH(c.${where.field}, ${addParameter(where.value)}, true)`;
+    return `STARTSWITH(${field}, ${addParameter(where.value)}, true)`;
   }
   if (where.operator === 'ends_with') {
-    return `ENDSWITH(c.${where.field}, ${addParameter(where.value)}, true)`;
+    return `ENDSWITH(${field}, ${addParameter(where.value)}, true)`;
   }
   if (where.operator === 'in' && Array.isArray(where.value)) {
-    return `ARRAY_CONTAINS(${addParameter(where.value)}, c.${where.field})`;
+    return `ARRAY_CONTAINS(${addParameter(where.value)}, ${field})`;
   }
   if (where.operator === 'not_in' && Array.isArray(where.value)) {
-    return `NOT ARRAY_CONTAINS(${addParameter(where.value)}, c.${where.field})`;
+    return `NOT ARRAY_CONTAINS(${addParameter(where.value)}, ${field})`;
   }
 
   // Comparing against null with `=` / `!=` yields undefined in Cosmos SQL,
-  // so null checks need the IS_NULL builtin instead.
+  // so null checks need the IS_NULL builtin instead. IS_NULL is false for a
+  // property that is missing, and better-auth treats a missing optional field
+  // as null (e.g. it rotates a refresh token with `where revoked = null` on a row
+  // that was written without `revoked`), so a missing property counts as null.
   if (where.value === null) {
     if (where.operator === 'ne') {
-      return `NOT IS_NULL(c.${where.field})`;
+      return `(IS_DEFINED(${field}) AND NOT IS_NULL(${field}))`;
     }
-    return `IS_NULL(c.${where.field})`;
+    return `(NOT IS_DEFINED(${field}) OR IS_NULL(${field}))`;
   }
 
   let mappedOperator: string;
@@ -121,5 +144,11 @@ const mapCondition = (where: CleanedWhere, addParameter: (value: unknown) => str
       break;
   }
 
-  return `c.${where.field} ${mappedOperator} ${addParameter(where.value)}`;
+  // Cosmos SQL yields undefined for `!=` against a missing or null property (different types),
+  // which would leave those rows out. Missing counts as null, and null is not equal to a value.
+  if (mappedOperator === '!=') {
+    return `(NOT IS_DEFINED(${field}) OR IS_NULL(${field}) OR ${field} != ${addParameter(where.value)})`;
+  }
+
+  return `${field} ${mappedOperator} ${addParameter(where.value)}`;
 };
