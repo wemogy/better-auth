@@ -96,7 +96,7 @@ describe('CosmosAdapter field whitelist', () => {
 
     expect(cosmos.findMany).toHaveBeenCalledOnce();
     const querySpec = cosmos.findMany.mock.calls[0][1];
-    expect(querySpec.query).toContain('ORDER BY c.name asc');
+    expect(querySpec.query).toContain('ORDER BY c["name"] asc');
     expect(querySpec.query).not.toContain('displayName');
   });
 });

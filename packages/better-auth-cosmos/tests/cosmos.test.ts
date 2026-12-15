@@ -173,7 +173,7 @@ describe('Cosmos Class', () => {
       cosmos = await Cosmos.create({}, 'test-db');
     });
 
-    it('should create item in container', async () => {
+    it('should create item in container and return it without Cosmos system properties', async () => {
       const containerName = 'users';
       const item = { id: '123', name: 'Test User' };
       const createdResource = { ...item, _etag: 'test-etag' };
@@ -184,7 +184,7 @@ describe('Cosmos Class', () => {
 
       expect(mockDatabase.container).toHaveBeenCalledWith(containerName);
       expect(mockItems.create).toHaveBeenCalledWith(item);
-      expect(result).toEqual(createdResource);
+      expect(result).toEqual(item);
     });
 
     it('should throw error when create fails', async () => {
@@ -208,7 +208,7 @@ describe('Cosmos Class', () => {
       cosmos = await Cosmos.create({}, 'test-db');
     });
 
-    it('should update item in container', async () => {
+    it('should update item in container and return it without Cosmos system properties', async () => {
       const containerName = 'users';
       const item = { id: '123', name: 'Updated User' };
       const updatedResource = { ...item, _etag: 'new-etag' };
@@ -219,7 +219,7 @@ describe('Cosmos Class', () => {
 
       expect(mockDatabase.container).toHaveBeenCalledWith(containerName);
       expect(mockItems.upsert).toHaveBeenCalledWith(item);
-      expect(result).toEqual(updatedResource);
+      expect(result).toEqual(item);
     });
 
     it('should throw error when update fails', async () => {
@@ -241,6 +241,25 @@ describe('Cosmos Class', () => {
       });
       mockDatabase.containers.createIfNotExists.mockResolvedValue({});
       cosmos = await Cosmos.create({}, 'test-db');
+    });
+
+    // better-auth's consumeOne fallback turns every returned field into a WHERE
+    // condition, and Cosmos refuses `c["_rid"] = @p`. Nothing of Cosmos's own may leak.
+    it('should strip Cosmos system properties from the found item', async () => {
+      const stored = { id: '123', identifier: 'reset-password:abc', value: 'user-1' };
+      const system = { _rid: 'rid', _self: 'self', _etag: '"etag"', _attachments: 'attachments/', _ts: 1 };
+      mockItems.query.mockReturnValue({ fetchAll: vi.fn().mockResolvedValue({ resources: [{ ...stored, ...system }] }) });
+
+      expect(await cosmos.findOne('verifications', 'SELECT * FROM c')).toEqual(stored);
+    });
+
+    // better-auth's models have no field starting with `_`, so any such key is Cosmos's own,
+    // including ones Cosmos adds later that the adapter does not know by name.
+    it('should strip every top-level property starting with an underscore', async () => {
+      const stored = { id: '123', value: 'user-1', nested: { _keep: true } };
+      mockItems.query.mockReturnValue({ fetchAll: vi.fn().mockResolvedValue({ resources: [{ ...stored, _lsn: 7, _newSystemField: 'x', _: 1 }] }) });
+
+      expect(await cosmos.findOne('verifications', 'SELECT * FROM c')).toEqual(stored);
     });
 
     it('should find one item with query', async () => {
@@ -297,6 +316,22 @@ describe('Cosmos Class', () => {
       });
       mockDatabase.containers.createIfNotExists.mockResolvedValue({});
       cosmos = await Cosmos.create({}, 'test-db');
+    });
+
+    it('should strip Cosmos system properties from every found item', async () => {
+      mockItems.query.mockReturnValue({
+        fetchAll: vi.fn().mockResolvedValue({
+          resources: [
+            { id: '1', name: 'A', _rid: 'r1', _etag: 'e1', _ts: 1 },
+            { id: '2', name: 'B', _rid: 'r2', _self: 's2', _attachments: 'a2' },
+          ],
+        }),
+      });
+
+      expect(await cosmos.findMany('users', 'SELECT * FROM c')).toEqual([
+        { id: '1', name: 'A' },
+        { id: '2', name: 'B' },
+      ]);
     });
 
     it('should find many items with query', async () => {

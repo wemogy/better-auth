@@ -97,7 +97,10 @@ export const buildCosmosAdapter = async (config: CosmosAdapterConfig): Promise<A
       });
 
       // Whitelist of physical field names per model, used to reject unknown
-      // identifiers before they are interpolated into Cosmos SQL.
+      // identifiers before they are interpolated into Cosmos SQL. The factory
+      // calls the adapter with the resolved model name (`getModelName`, e.g.
+      // `verifications` with `usePlural` or a custom `modelName`), so the set is
+      // registered under that name as well as under the schema key.
       const validFields: Record<string, ReadonlySet<string>> = {};
       for (const [model, definition] of Object.entries(schema)) {
         const fields = new Set<string>(['id']);
@@ -105,6 +108,7 @@ export const buildCosmosAdapter = async (config: CosmosAdapterConfig): Promise<A
           fields.add(getFieldName({ model, field }));
         }
         validFields[model] = fields;
+        validFields[getModelName(model)] = fields;
       }
 
       return new CosmosAdapter({ cosmos, getModelName, getFieldName, validFields, ready }) as CustomAdapter;
