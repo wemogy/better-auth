@@ -101,6 +101,10 @@ vi.mock('@azure/cosmos', () => {
                       const comparisonMatch = trimmed.match(/^c\["(\w+)"\]\s*(>=|<=|!=|=|>|<)\s*(@\w+)$/);
                       if (comparisonMatch) {
                         const [, field, operator, param] = comparisonMatch;
+                        if (field.startsWith('_')) {
+                          // Cosmos DB answers a condition on its system properties (`c["_rid"] = @p`) with 400.
+                          throw new Error(`Mock Cosmos refuses a condition on the system property ${field}`);
+                        }
                         const itemValue = item[field];
                         const paramValue = params[param];
                         switch (operator) {
@@ -353,5 +357,58 @@ describe('field whitelist under the model names the factory passes', () => {
     const { adapter, model } = await rawAdapter();
     const field = 'value"] = "x" OR true OR c["value';
     await expect(adapter.deleteMany({ model, where: [{ field, value: 'x', operator: 'eq', connector: 'AND' }] })).rejects.toThrow(/Unknown field/);
+  });
+});
+
+describe('consuming a one-time row', () => {
+  beforeEach(() => {
+    Object.keys(mockDataStore).forEach(key => {
+      delete mockDataStore[key];
+    });
+  });
+
+  // What better-auth's consumeOne fallback does (password reset, e-mail verification, OTPs): read
+  // the row, then delete it with one `eq` per field of the row it read, a missing optional field
+  // compared as null.
+  it('deletes exactly the row it read', async () => {
+    const { adapter, model } = await rawAdapter({
+      verification: {
+        additionalFields: {
+          note: { type: 'string', required: false },
+          revokedAt: { type: 'date', required: false },
+        },
+      },
+    });
+    const cosmosFields = { _rid: 'rid', _self: 'self', _etag: '"etag"', _attachments: 'attachments/', _ts: 1, _lsn: 2 };
+    const row = {
+      id: 'v1',
+      identifier: 'reset-password:token',
+      value: 'user-1',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      note: null,
+      // `revokedAt` is missing.
+    };
+    const sibling = { ...row, id: 'v2', value: 'user-2' };
+    mockDataStore[model] = [
+      { ...row, ...cosmosFields },
+      { ...sibling, ...cosmosFields },
+    ];
+
+    const found = await adapter.findOne<Record<string, unknown>>({
+      model,
+      where: [{ field: 'identifier', value: row.identifier, operator: 'eq', connector: 'AND' }],
+    });
+    expect(found).toEqual(row);
+
+    const where = [...Object.keys(found!), 'revokedAt'].map(field => ({
+      field,
+      value: (found![field] ?? null) as string | null,
+      operator: 'eq' as const,
+      connector: 'AND' as const,
+    }));
+    expect(await adapter.deleteMany({ model, where })).toBe(1);
+    expect((mockDataStore[model] as { id: string }[]).map(({ id }) => id)).toEqual(['v2']);
   });
 });
